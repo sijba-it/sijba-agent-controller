@@ -125,6 +125,13 @@ pull [plugin|project]                    update plugin code (git pull / docker p
                                          active projects whose plugin actually changed. No argument:
                                          every catalog plugin. A catalog name: that plugin and its
                                          projects. A project name: its plugin, restart only that project.
+update [--check]                         update the controller itself: fetch its git checkout and
+                                         fast-forward it, then restart (systemd starts the new code, the
+                                         projects reconnect). --check only reports what is waiting. It
+                                         never merges or discards anything: local changes in the way
+                                         (e.g. an edited catalog.json) or a diverged checkout are
+                                         reported and the code stays as it is. Exact syntax only, not
+                                         available to the LLM layer. Without systemd it only updates.
 catalog list                             available plugins, flags any that need an unconfigured API
 catalog add <name> --git URL [--ref R] [--api A]     register a git-sourced plugin
 catalog add <name> --docker IMAGE [--api A]          register a docker-sourced plugin

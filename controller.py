@@ -47,13 +47,14 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import websockets
 
 import apis
 import catalog
 import registry
+import selfupdate
 from exit_codes import EXIT_ARCHIVED, EXIT_PAUSED
 
 # ---------------------------------------------------------------------------
@@ -567,6 +568,23 @@ async def _update_plugin(plugin_name: str, plugin: dict) -> tuple[str, str, str]
         error = "" if code == 0 else (out[:200] or f"docker pull exit {code}")
     _plugin_synced_at[plugin_name] = time.time()
     return before, await _plugin_revision(plugin_name, plugin), error
+
+
+# Set by ControllerClient.run_forever: asks the main loop to shut down cleanly (children are
+# terminated first); systemd's Restart=always then starts the new code.
+_shutdown_hook: Optional[Callable[[], None]] = None
+
+
+async def cmd_self_update(check_only: bool = False) -> str:
+    """`update`: fast-forward this checkout from its upstream and restart. `update --check`: only
+    report. Exact syntax only (never an LLM tool): it runs whatever upstream now contains."""
+    message, changed = await selfupdate.update(Path(__file__).parent, _run, apply=not check_only)
+    if not changed:
+        return message
+    if _shutdown_hook is None or not os.environ.get("INVOCATION_ID"):
+        return message + "\nRestart the controller to run the new code (it is not running under systemd)."
+    asyncio.get_running_loop().call_later(3, _shutdown_hook)
+    return message + "\nRestarting in 3 s; systemd starts the new code (projects reconnect on their own)."
 
 
 async def restart_project(name: str) -> bool:
@@ -1084,6 +1102,7 @@ HELP = (
     "apis list | apis add <name> --url URL [--key K] [--desc D] | "
     "apis set-key <name> <key> | apis remove <name> | "
     "pull [plugin|project] (update plugin code, restart what changed) | "
+    "update [--check] (update the controller itself from git and restart it) | "
     "describe <name> [text] (what the project is about — the channel hint the router uses)"
 )
 
@@ -1211,6 +1230,11 @@ async def dispatch_command(text: str) -> Optional[str]:
             else:
                 name, _, text = r.partition(" ")
             return await cmd_describe(name, text.strip() or None)
+        if cmd in ("update", "self-update"):
+            pos, flags = _parse_args(rest)
+            if pos:
+                return None  # extra words = free text, not an exact command
+            return await cmd_self_update(check_only="check" in flags)
         if cmd == "pull":
             pos, _ = _parse_args(rest)
             if len(pos) > 1:
@@ -1697,6 +1721,8 @@ class ControllerClient:
             if self.ws is not None:
                 asyncio.ensure_future(self.ws.close())
 
+        global _shutdown_hook
+        _shutdown_hook = _request_shutdown
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:
                 loop.add_signal_handler(sig, _request_shutdown)
