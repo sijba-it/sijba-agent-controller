@@ -22,6 +22,16 @@
     "ref": null,
     "url": "https://github.com/sijba-it/sijba-claude-headless-plugin.git"
   },
+  "claude-remote-control": {
+    "description": "Claude Code Remote Control: phone prompts and answers in the sijba channel; chat messages relay to the active RC session.",
+    "env": {
+      "CLAUDE_CMD": "~/.local/bin/claude",
+      "REMOTE_CONTROL_CAPACITY": "1"
+    },
+    "kind": "git",
+    "ref": null,
+    "url": "https://github.com/sijba-it/sijba-claude-remote-control-plugin.git"
+  },
   "cursor": {
     "added_at": 1786864378.6410522,
     "description": "Cursor Agent CLI, one-shot turns via --resume",
@@ -41,15 +51,5 @@
     },
     "image": "ghcr.io/sijba-it/sijba-pi-plugin:latest",
     "kind": "docker"
-  },
-  "remote-control": {
-    "description": "Claude Code Remote Control: phone prompts and answers in the sijba channel; chat messages relay to the active RC session.",
-    "env": {
-      "CLAUDE_CMD": "~/.local/bin/claude",
-      "REMOTE_CONTROL_CAPACITY": "1"
-    },
-    "kind": "git",
-    "ref": null,
-    "url": "https://github.com/sijba-it/sijba-claude-remote-control-plugin.git"
   }
 }

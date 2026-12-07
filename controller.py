@@ -13,7 +13,7 @@ catalog entry fetched once at `add` time and run as its own process. Those
 processes are self-registering (their own WebSocket connection, own channel)
 and self-managing for /archive and /pause — they write their own registry
 status and exit with a reserved code (exit_codes.py) before the controller
-ever notices. A `kind: local` plugin (e.g. remote-control) is just a local
+ever notices. A `kind: local` plugin (e.g. claude-remote-control) is just a local
 command kept alive inside a tmux session. Global commands
 (`controller archive <name>`, ...) go through the same registry +
 backoff-loop state via `_intentional_stop`, so a controller-initiated stop
@@ -706,7 +706,7 @@ CLAUDE_CONFIG_FILE = Path.home() / ".claude.json"
 def _trust_claude_dir(path: str) -> None:
     """Pre-accept Claude Code's interactive workspace-trust dialog for a
     project directory. Only matters for plugins that run an actual
-    interactive `claude` session (kind:local, e.g. remote-control) — unlike
+    interactive `claude` session (kind:local, e.g. claude-remote-control) — unlike
     -p/headless mode, that dialog isn't auto-skipped there, and our
     tmux-wrapped process has nothing attached to answer an interactive
     prompt with. Harmless no-op for projects that never invoke claude.
@@ -726,9 +726,10 @@ def _trust_claude_dir(path: str) -> None:
         _log(f"_trust_claude_dir({path}): {exc}")
 
 
-async def cmd_add(name: str, path: Optional[str] = None, plugin: str = "remote-control",
+async def cmd_add(name: str, path: Optional[str] = None, plugin: str = "claude-remote-control",
                   description: str = "") -> str:
     global _pending_mkdir_retry
+    plugin = catalog.canonical(plugin)
     plugin_entry = catalog.get(plugin)
     if plugin_entry is None:
         return f"Unknown plugin {plugin!r}. See 'catalog list'."
@@ -1091,7 +1092,7 @@ def _parse_args(rest: str) -> tuple[list[str], dict[str, str]]:
 
 
 HELP = (
-    "Commands: list | add <name> [--path P] [--plugin cursor|remote-control|...] [--desc D] | "
+    "Commands: list | add <name> [--path P] [--plugin cursor|claude-remote-control|...] [--desc D] | "
     "mkdir <name> [--root R] | paths [filter] | status <name> | "
     "archive <name> | pause <name> | restore <name> | remove <name> [--wipe] | log [n] | "
     "allow-inject <name> true|false | "
@@ -1131,10 +1132,10 @@ async def dispatch_command(text: str) -> Optional[str]:
         if cmd == "add":
             pos, flags = _parse_args(rest)
             if not pos:
-                return "usage: add <name> [--path P] [--plugin cursor|remote-control|...]"
+                return "usage: add <name> [--path P] [--plugin cursor|claude-remote-control|...]"
             if len(pos) > 1:
                 return None  # extra words = free text, not an exact command (names with spaces must be quoted)
-            return await cmd_add(pos[0], flags.get("path"), flags.get("plugin", "remote-control"),
+            return await cmd_add(pos[0], flags.get("path"), flags.get("plugin", "claude-remote-control"),
                                  flags.get("desc", ""))
         if cmd == "catalog":
             sub, _, subrest = rest.strip().partition(" ")
@@ -1280,12 +1281,12 @@ TOOLS = [
         "description": "Register a project and start its session, using a plugin from the catalog "
                         "(see list_catalog). Omit path to auto-search by name. "
                         "name is the chat trigger / channel Label — NEVER a catalog plugin "
-                        "name like 'cursor' or 'remote-control' (those go in plugin=).",
+                        "name like 'cursor' or 'claude-remote-control' (those go in plugin=).",
         "parameters": {"type": "object", "properties": {
             "name": {"type": "string", "description": "project name = chat trigger / Label "
                 "(e.g. 'sijba-root'). Not the plugin. Must not equal a catalog plugin name."},
             "path": {"type": "string"},
-            "plugin": {"type": "string", "description": "catalog plugin name, e.g. 'remote-control', 'cursor', or a custom one"},
+            "plugin": {"type": "string", "description": "catalog plugin name, e.g. 'claude-remote-control', 'cursor', or a custom one"},
             "description": {"type": "string", "description": "one sentence on what the project is about — "
                 "becomes the channel hint the router uses to pick this channel"},
         }, "required": ["name"]},
@@ -1321,7 +1322,7 @@ TOOLS = [
         }, "required": ["name"]},
     }},
     {"type": "function", "function": {
-        "name": "list_catalog", "description": "List available plugins (cursor, remote-control, and any custom git/docker ones), "
+        "name": "list_catalog", "description": "List available plugins (cursor, claude-remote-control, and any custom git/docker ones), "
                         "each noting whether it needs an API (see list_apis) and whether that API has a key configured.",
         "parameters": {"type": "object", "properties": {}},
     }},
@@ -1382,7 +1383,7 @@ _TOOL_IMPL = {
     "list_projects": lambda **kw: cmd_list(),
     "list_paths": lambda **kw: cmd_paths(kw.get("filter", "")),
     "mkdir": lambda **kw: cmd_mkdir(kw["name"], kw.get("root")),
-    "add_project": lambda **kw: cmd_add(kw["name"], kw.get("path"), kw.get("plugin", "remote-control"),
+    "add_project": lambda **kw: cmd_add(kw["name"], kw.get("path"), kw.get("plugin", "claude-remote-control"),
                                         kw.get("description", "")),
     "describe_project": lambda **kw: cmd_describe(kw["name"], kw.get("description")),
     "status": lambda **kw: cmd_status(kw["name"]),
@@ -1409,7 +1410,7 @@ SYSTEM_PROMPT = (
     "front — the session will fail until a human runs 'controller apis set-key X ...'; "
     "never try to set the key yourself, you have no tool for that. A bare request for 'Claude' / "
     "'Claude Code' / 'a Claude session' / 'remote control' / 'pair with my phone' "
-    "means the 'remote-control' plugin (an interactive Claude Code session). Use "
+    "means the 'claude-remote-control' plugin (an interactive Claude Code session). Use "
     "'cursor' only when they explicitly say Cursor. "
     "If the user already gave an explicit path (starts with / or ~, or otherwise "
     "clearly names a directory), use it AS-IS for add_project's path argument — do "
@@ -1426,7 +1427,7 @@ SYSTEM_PROMPT = (
     "list_paths missed, say you couldn't find it under the configured roots and ask "
     "for the path instead of silently creating an empty directory. "
     "Project name vs plugin — keep these strictly apart. Phrases like 'plugin "
-    "Cursor', 'starte Cursor', 'mit remote-control' name the catalog plugin (plugin= "
+    "Cursor', 'starte Cursor', 'mit remote-control' / 'mit claude-remote-control' name the catalog plugin (plugin= "
     "argument). Phrases like 'Label X', 'Name X', 'Bezeichnung X', 'als X', "
     "'mit Label/Name X' name the project (name= argument = chat trigger / "
     "channel label). Example: 'starte plugin Cursor in /home/x/sijba mit "
@@ -1440,7 +1441,7 @@ SYSTEM_PROMPT = (
     "and the registered project name. If they don't give a name/Label at all, "
     "derive one from the target directory's own name (e.g. '/home/x/Obsidian' "
     "-> 'obsidian') — NEVER use the plugin's name as the project name "
-    "(case-insensitive: not 'cursor', 'Cursor', 'remote-control', ...), that collides "
+    "(case-insensitive: not 'cursor', 'Cursor', 'remote-control', 'claude-remote-control', ...), that collides "
     "with the plugin identifier and makes the project ambiguous later. "
     "A project (registry) and a plugin (catalog) are different things, even when "
     "they share a name — e.g. project 'cursor' vs the catalog's 'cursor' plugin. "

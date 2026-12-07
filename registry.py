@@ -58,6 +58,9 @@ def _locked() -> Iterator[dict]:
         try:
             raw = f.read().strip()
             data = json.loads(raw) if raw else _default_data()
+            for entry in (data.get("projects") or {}).values():  # plugins that were renamed
+                if isinstance(entry, dict) and entry.get("plugin") in catalog.ALIASES:
+                    entry["plugin"] = catalog.canonical(entry["plugin"])
             yield data
             tmp = REGISTRY_FILE.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(data, indent=2, sort_keys=True))

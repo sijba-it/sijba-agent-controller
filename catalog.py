@@ -1,5 +1,5 @@
 """Plugin catalog: which backends the controller knows how to run, and
-where they come from — cursor and remote-control are the built-in ones.
+where they come from — cursor and claude-remote-control are the built-in ones.
 
 Unlike registry.json (which instances are actually running, local machine
 state, gitignored), this is config: shareable across machines, meant to be
@@ -33,13 +33,34 @@ KINDS = {"git", "docker", "local"}
 _GITEA = "ssh://git@REDACTED-GIT-HOST:7999/sijba"
 
 
+# Plugins that were renamed: old catalog name -> current one. Old names keep working (projects in registry.json
+# still say "remote-control"); the catalog, the registry and the _plugins/ clone are migrated on first touch.
+ALIASES = {"remote-control": "claude-remote-control"}
+
+
+def canonical(name: str) -> str:
+    return ALIASES.get(name, name)
+
+
+def _migrate_catalog(data: dict) -> None:
+    for old, new in ALIASES.items():
+        if old in data and new not in data:
+            data[new] = data.pop(old)
+            src, dst = PLUGINS_DIR / old, PLUGINS_DIR / new
+            if src.is_dir() and not dst.exists():
+                try:
+                    src.rename(dst)  # keep the clone, no re-download
+                except OSError:
+                    pass
+
+
 def _default_data() -> dict:
     return {
         "cursor": {
             "kind": "git", "url": f"{_GITEA}/sijba-cursor-plugin.git", "ref": None,
             "description": "Cursor Agent CLI, one-shot turns via --resume",
         },
-        "remote-control": {
+        "claude-remote-control": {
             "kind": "git",
             "url": "https://github.com/sijba-it/sijba-claude-remote-control-plugin.git",
             "ref": None,
@@ -62,6 +83,7 @@ def _locked() -> Iterator[dict]:
         try:
             raw = f.read().strip()
             data = json.loads(raw) if raw else (_default_data() if is_new else {})
+            _migrate_catalog(data)
             yield data
             tmp = CATALOG_FILE.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
@@ -94,7 +116,7 @@ def expand_env(env: dict | None) -> dict:
 
 
 def get(name: str) -> Optional[dict]:
-    return load().get(name)
+    return load().get(canonical(name))
 
 
 def list_plugins() -> dict:

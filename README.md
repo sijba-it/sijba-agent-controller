@@ -92,16 +92,16 @@ process lifetime. stdout/stderr are muted for this kind (tmux's raw ANSI
 screen redraws are noise in the shared journal, not useful for
 troubleshooting) — unlike git/docker plugins, which still inherit.
 
-The seeded example is `remote-control` (`kind: git` →
+The seeded example is `claude-remote-control` (`kind: git`, formerly `remote-control`, the old name still works →
 [sijba-claude-remote-control-plugin](https://github.com/sijba-it/sijba-claude-remote-control-plugin)):
 
 ```
 catalog list
-add my-project --plugin remote-control
+add my-project --plugin claude-remote-control
 ```
 
 The plugin keeps `claude remote-control` alive (tmux `sijba-<name>`),
-mirrors phone prompts and answers into the `remote-control:<name>` sijba
+mirrors phone prompts and answers into the `claude-remote-control:<name>` sijba
 channel, and relays sijba chat into the active RC session.
 
 ## Chat commands (channel `controller`, trigger `controller ...`)
