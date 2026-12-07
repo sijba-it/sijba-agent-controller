@@ -47,7 +47,16 @@ main() {
     retry git clone -q ${REPO_REF:+--branch "$REPO_REF"} "$repo_url" "$dir"
   fi
 
-  [ -x "$dir/.venv/bin/python" ] || { say "creating venv"; python3 -m venv "$dir/.venv"; }
+  # A venv without pip is broken (python3-venv missing: python3 -m venv leaves bin/python behind but no
+  # pip), so test for pip, not python, and rebuild such a leftover.
+  if [ ! -x "$dir/.venv/bin/pip" ]; then
+    say "creating venv"
+    rm -rf "$dir/.venv"
+    python3 -m venv "$dir/.venv" \
+      || { rm -rf "$dir/.venv"; die "creating the venv failed - install it (Debian/Ubuntu: apt install python3-venv) and run this again"; }
+    [ -x "$dir/.venv/bin/pip" ] \
+      || { rm -rf "$dir/.venv"; die "the venv has no pip - install python3-venv (apt install python3-venv) and run this again"; }
+  fi
   say "installing python deps"
   retry "$dir/.venv/bin/pip" install -q --upgrade websockets
 
