@@ -41,6 +41,12 @@ controller instead.
   Holds secrets, so `apis.json` is gitignored like `registry.json`, not
   committed like `catalog.json`.
 
+Values in a catalog entry's `env` may use `~/...`, `$HOME` and `${HOME}`: they mean the home of the user the
+controller runs as, resolved when the plugin is started (`catalog.expand_env`). Use them for tools installed
+per user, e.g. `"CURSOR_CMD": "~/.local/bin/cursor-agent"`, never an absolute `/home/<someone>/...` path: the
+catalog is shared and committed, and another user cannot run a binary under your home. (Not applied to
+`kind: docker` plugins, where `$HOME` would be the container's.)
+
 ### Plugin contract
 
 Every catalog entry is a separate, independent repo/image — nothing here

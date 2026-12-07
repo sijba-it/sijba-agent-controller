@@ -4,7 +4,7 @@
     "api": null,
     "description": "Interactive Claude Code (tmux) via Channels + hooks, see sijba-claude-channel-plugin/README.md",
     "env": {
-      "CLAUDE_CMD": "/home/rbartl/.local/bin/claude",
+      "CLAUDE_CMD": "~/.local/bin/claude",
       "SIJBA_TRUST_WORKDIR": "1"
     },
     "kind": "git",
@@ -16,7 +16,7 @@
     "api": null,
     "description": "",
     "env": {
-      "CLAUDE_CMD": "/home/rbartl/.local/bin/claude"
+      "CLAUDE_CMD": "~/.local/bin/claude"
     },
     "kind": "git",
     "ref": null,
@@ -26,7 +26,7 @@
     "added_at": 1786864378.6410522,
     "description": "Cursor Agent CLI, one-shot turns via --resume",
     "env": {
-      "CURSOR_CMD": "/home/rbartl/.local/bin/cursor-agent"
+      "CURSOR_CMD": "~/.local/bin/cursor-agent"
     },
     "kind": "git",
     "ref": null,
@@ -45,7 +45,7 @@
   "remote-control": {
     "description": "Claude Code Remote Control: phone prompts and answers in the sijba channel; chat messages relay to the active RC session.",
     "env": {
-      "CLAUDE_CMD": "/home/rbartl/.local/bin/claude",
+      "CLAUDE_CMD": "~/.local/bin/claude",
       "REMOTE_CONTROL_CAPACITY": "1"
     },
     "kind": "git",

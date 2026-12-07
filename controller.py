@@ -300,7 +300,7 @@ def _spawn_command(name: str, entry: dict, plugin: dict) -> tuple[list[str], dic
     # knob one plugin needs doesn't leak into all the others. Applied after
     # the api= resolution so an explicit plugin.env entry can still override
     # e.g. AI_API_URL for a one-off if it ever needs to.
-    env.update(plugin.get("env", {}))
+    env.update(catalog.expand_env(plugin.get("env")))
     controller_dir = str(Path(__file__).parent)
     if plugin["kind"] == "git":
         entry_point = catalog.PLUGINS_DIR / entry["plugin"] / "main.py"
@@ -353,7 +353,7 @@ def _spawn_command(name: str, entry: dict, plugin: dict) -> tuple[list[str], dic
         # this, not all of `env`, since everything else already matches
         # what the server captured at its own start (the controller's own
         # os.environ doesn't change at runtime).
-        dynamic_env = {**_dynamic_env(name, entry), **_resolve_api_env(plugin), **plugin.get("env", {})}
+        dynamic_env = {**_dynamic_env(name, entry), **_resolve_api_env(plugin), **catalog.expand_env(plugin.get("env"))}
         env_flags = " ".join(f"-e {shlex.quote(f'{k}={v}')}" for k, v in dynamic_env.items())
         tmux_cmd = (
             f"tmux new-session -A -s {shlex.quote(session_name)} {env_flags} "

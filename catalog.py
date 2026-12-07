@@ -75,6 +75,24 @@ def load() -> dict:
         return data
 
 
+def expand_env(env: dict | None) -> dict:
+    """A plugin's catalog `env` for a process on THIS machine: `~/...`, `$HOME` and `${HOME}` mean
+    the home of the user the controller runs as. The catalog is committed and shared, so it must
+    not name one person's home (it used to hold /home/rbartl/.local/bin/cursor-agent, which fails
+    with "Permission denied" for every other user). Everything else is left as written. Not used for
+    docker plugins: there `$HOME` is the container's."""
+    home = os.path.expanduser("~")
+
+    def one(value):
+        if not isinstance(value, str):
+            return value
+        if value.startswith("~"):
+            value = os.path.expanduser(value)
+        return value.replace("${HOME}", home).replace("$HOME", home)
+
+    return {key: one(val) for key, val in (env or {}).items()}
+
+
 def get(name: str) -> Optional[dict]:
     return load().get(name)
 
