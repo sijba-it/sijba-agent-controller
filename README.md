@@ -125,13 +125,17 @@ pull [plugin|project]                    update plugin code (git pull / docker p
                                          active projects whose plugin actually changed. No argument:
                                          every catalog plugin. A catalog name: that plugin and its
                                          projects. A project name: its plugin, restart only that project.
-update [--check]                         update the controller itself: fetch its git checkout and
-                                         fast-forward it, then restart (systemd starts the new code, the
-                                         projects reconnect). --check only reports what is waiting. It
-                                         never merges or discards anything: local changes in the way
-                                         (e.g. an edited catalog.json) or a diverged checkout are
-                                         reported and the code stays as it is. Exact syntax only, not
-                                         available to the LLM layer. Without systemd it only updates.
+update [--check]                         update the controller itself from the latest GitHub release
+                                         (tarball + sha256, no git clone; every push to main that passes
+                                         the tests becomes release v1.<n>), then restart (systemd starts
+                                         the new code, the projects reconnect). --check only reports
+                                         what is waiting. State (registry.json, apis.json, _plugins/,
+                                         .venv/) is never touched; a file you edited (e.g. catalog.json)
+                                         is kept and the new one saved as <file>.new; replaced files are
+                                         backed up in .update-backup/<old version>/. A bad checksum,
+                                         broken Python or an unsafe tarball is refused. Exact syntax
+                                         only, not available to the LLM layer. Without systemd it only
+                                         updates. SIJBA_UPDATE_REPO overrides the source repo.
 catalog list                             available plugins, flags any that need an unconfigured API
 catalog add <name> --git URL [--ref R] [--api A]     register a git-sourced plugin
 catalog add <name> --docker IMAGE [--api A]          register a docker-sourced plugin

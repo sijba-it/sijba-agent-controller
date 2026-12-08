@@ -1,0 +1,51 @@
+name: Release
+
+# Every push to main that passes the tests becomes a release v1.<number of commits>. The controller's
+# `update` command installs the latest release (tarball + sha256), no git clone needed.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tests
+        run: |
+          pip install pytest websockets
+          python -m pytest -q tests
+      - name: Build the release
+        id: build
+        run: |
+          set -euo pipefail
+          tag="v1.$(git rev-list --count HEAD)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          name="sijba-agent-controller-$tag.tar.gz"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          mkdir -p dist/pkg
+          git ls-files | grep -v -E '^(tests/|\.github/|\.gitignore$)' | tar -cf - -T - | tar -xf - -C dist/pkg
+          echo "$tag" > dist/pkg/VERSION
+          tar -czf "dist/$name" -C dist/pkg .
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          prev="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          if [ -n "$prev" ]; then range="$prev..HEAD"; else range="HEAD"; fi
+          git log --format='- %s' -n 15 "$range" > dist/notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.build.outputs.tag }}"
+          name="${{ steps.build.outputs.name }}"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag already exists"; exit 0; fi
+          gh release create "$tag" "dist/$name" "dist/$name.sha256" \
+            --title "$tag" --notes-file dist/notes.md --target "$GITHUB_SHA"

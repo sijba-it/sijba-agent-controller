@@ -6,14 +6,16 @@
 #
 # Required env: SIJBA_URL, SIJBA_TOKEN
 # Optional env: WORKSPACE_ROOTS (default: ~/workspaces), INSTALL_DIR (default: ~/sijba-agent-controller),
-#               REPO_URL, REPO_REF
-# Needs: git, python3 (+venv), tmux, systemd --user. Linux user service, no sudo.
+#               RELEASE_REPO (default sijba-it/sijba-agent-controller)
+# Needs: curl, tar, python3 (+venv), tmux, systemd --user. Linux user service, no sudo.
+# The code comes from the latest GitHub release (tarball + sha256), not from a git clone; the controller's
+# `update` command does the same later.
 set -euo pipefail
 
 main() {
   local dir="${INSTALL_DIR:-$HOME/sijba-agent-controller}"
   local roots="${WORKSPACE_ROOTS:-$HOME/workspaces}"
-  local repo_url="${REPO_URL:-https://github.com/sijba-it/sijba-agent-controller.git}"
+  local repo="${RELEASE_REPO:-sijba-it/sijba-agent-controller}"
   local unit="sijba-agent-controller"
   local envf="$HOME/.config/$unit.env"
   local unitf="$HOME/.config/systemd/user/$unit.service"
@@ -25,7 +27,7 @@ main() {
   [ -n "${SIJBA_URL:-}" ]   || die "SIJBA_URL is not set"
   [ -n "${SIJBA_TOKEN:-}" ] || die "SIJBA_TOKEN is not set"
   local c
-  for c in git python3 tmux systemctl; do
+  for c in curl tar sha256sum python3 tmux systemctl; do
     command -v "$c" >/dev/null || die "missing command: $c (install it first)"
   done
   python3 -c 'import venv' 2>/dev/null || die "python3 venv module missing (apt install python3-venv)"
@@ -36,16 +38,25 @@ main() {
   local r; IFS=, read -ra _r <<<"$roots"
   for r in "${_r[@]}"; do mkdir -p "$r"; done
 
-  if [ -d "$dir/.git" ]; then
-    say "updating existing checkout in $dir"
-    retry git -C "$dir" fetch -q origin || echo "  warning: fetch failed, keeping current code" >&2
-    git -C "$dir" merge -q --ff-only "@{u}" 2>/dev/null || echo "  note: not fast-forwarding (local changes?), keeping current code" >&2
-  else
-    [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ] \
-      && die "$dir exists but is not a git checkout - move it away or set INSTALL_DIR"
-    say "cloning $repo_url"
-    retry git clone -q ${REPO_REF:+--branch "$REPO_REF"} "$repo_url" "$dir"
-  fi
+  say "fetching the latest release of $repo"
+  local rel tarurl shaurl tmp
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+  rel="$tmp/release.json"
+  retry curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$repo/releases/latest" -o "$rel" \
+    || die "could not read the latest release of $repo"
+  tarurl="$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))["assets"]; print(next(x["browser_download_url"] for x in a if x["name"].endswith(".tar.gz")))' "$rel")" \
+    || die "the latest release has no tarball"
+  shaurl="$tarurl.sha256"
+  retry curl -fsSL "$tarurl" -o "$tmp/c.tar.gz" || die "download failed"
+  retry curl -fsSL "$shaurl" -o "$tmp/c.sha256" || die "the release has no .sha256"
+  [ "$(sha256sum "$tmp/c.tar.gz" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$tmp/c.sha256")" ] || die "checksum mismatch, not installing"
+  mkdir -p "$dir"
+  # Overlay the code; local state (registry.json, apis.json, _plugins/, .venv/) is not part of a release.
+  # A catalog.json edited locally is kept (the release's copy goes to catalog.json.new).
+  if [ -f "$dir/catalog.json" ]; then cp "$dir/catalog.json" "$tmp/catalog.keep"; fi
+  tar -xzf "$tmp/c.tar.gz" -C "$dir"
+  if [ -f "$tmp/catalog.keep" ]; then mv "$dir/catalog.json" "$dir/catalog.json.new"; mv "$tmp/catalog.keep" "$dir/catalog.json"; fi
+  say "installed $(cat "$dir/VERSION")"
 
   # A venv without pip is broken (python3-venv missing: python3 -m venv leaves bin/python behind but no
   # pip), so test for pip, not python, and rebuild such a leftover.

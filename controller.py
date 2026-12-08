@@ -576,9 +576,9 @@ _shutdown_hook: Optional[Callable[[], None]] = None
 
 
 async def cmd_self_update(check_only: bool = False) -> str:
-    """`update`: fast-forward this checkout from its upstream and restart. `update --check`: only
-    report. Exact syntax only (never an LLM tool): it runs whatever upstream now contains."""
-    message, changed = await selfupdate.update(Path(__file__).parent, _run, apply=not check_only)
+    """`update`: install the latest GitHub release over this directory and restart. `update --check`:
+    only report. Exact syntax only (never an LLM tool): it runs whatever the release now contains."""
+    message, changed = await selfupdate.update(Path(__file__).parent, apply=not check_only)
     if not changed:
         return message
     if _shutdown_hook is None or not os.environ.get("INVOCATION_ID"):
