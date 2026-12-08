@@ -5,3 +5,8 @@ registry.json
 apis.json
 _plugins/
 _logs/
+.release.json
+VERSION
+.update-backup/
+*.tmp-update
+catalog.json.new
