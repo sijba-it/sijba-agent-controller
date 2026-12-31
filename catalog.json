@@ -23,10 +23,9 @@
     "url": "https://github.com/sijba-it/sijba-claude-headless-plugin.git"
   },
   "claude-remote-control": {
-    "description": "Claude Code Remote Control: phone prompts and answers in the sijba channel; chat messages relay to the active RC session.",
+    "description": "Claude Code Remote Control: one interactive session in tmux; prompts and answers (phone, terminal, sijba) appear in the sijba channel, chat messages are typed into that same session.",
     "env": {
-      "CLAUDE_CMD": "~/.local/bin/claude",
-      "REMOTE_CONTROL_CAPACITY": "1"
+      "CLAUDE_CMD": "~/.local/bin/claude"
     },
     "kind": "git",
     "ref": null,
@@ -42,10 +41,20 @@
     "ref": null,
     "url": "https://github.com/sijba-it/sijba-cursor-plugin.git"
   },
+  "jcode": {
+    "api": "openrouter",
+    "description": "Jcode coding agent (jcode.sh) via run --resume; uses AI_API_URL+KEY (OpenAI-compatible), see sijba-jcode-plugin/README.md",
+    "env": {
+      "JCODE_CMD": "~/.local/bin/jcode"
+    },
+    "kind": "git",
+    "ref": null,
+    "url": "https://github.com/sijba-it/sijba-jcode-plugin.git"
+  },
   "pi": {
     "added_at": 1789307606.5122457,
     "api": "openrouter",
-    "description": "Pi coding agent (pi.dev, real CLI with tools/file access) in Docker, see sijba-pi-plugin/README.md",
+    "description": "Pi coding agent (pi.dev) in Docker; uses AI_API_URL+KEY (OpenAI-compatible), see sijba-pi-plugin/README.md",
     "env": {
       "HOME": "/work"
     },

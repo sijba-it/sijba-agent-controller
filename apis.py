@@ -1,14 +1,15 @@
 """AI API registry: named chat-completions endpoints (URL + key) that
-catalog plugins can reference by name instead of each carrying its own copy
-of a secret.
+projects reference by name instead of each carrying its own copy of a
+secret.
 
 Mirrors catalog.py's shape (locked read-modify-write JSON file), but unlike
 catalog.json this holds secrets — local machine state, gitignored, same
-reasoning as registry.json. A catalog plugin declares `"api": "<name>"`;
-controller.py resolves that at spawn time and injects AI_API_URL/
-AI_API_KEY/AI_API_NAME into the plugin's environment (see
-controller.py's _spawn_command), so the plugin itself never touches this
-file directly — same arrangement as SIJBA_URL/SIJBA_TOKEN.
+reasoning as registry.json. A project stores `"api": "<name>"` in
+registry.json (set at add time or via `set-api`); the catalog plugin's
+`api` is only the default for new projects. controller.py resolves the
+project's api at spawn time and injects AI_API_URL/AI_API_KEY/AI_API_NAME
+into the plugin's environment — the plugin never touches this file
+directly, same arrangement as SIJBA_URL/SIJBA_TOKEN.
 """
 from __future__ import annotations
 

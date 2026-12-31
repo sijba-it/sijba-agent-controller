@@ -24,9 +24,10 @@ Environment variables
 SIJBA_URL, SIJBA_TOKEN                same as any sijba plugin
 REGISTRY_FILE, WORKSPACE_ROOTS         see registry.py
 CATALOG_FILE, PLUGINS_DIR              see catalog.py
-APIS_FILE                              see apis.py — a plugin whose catalog
+APIS_FILE                              see apis.py — a project whose registry
     entry names an "api" gets that API's URL/key injected as
-    AI_API_URL/AI_API_KEY/AI_API_NAME at spawn time, on top of its own env.
+    AI_API_URL/AI_API_KEY/AI_API_NAME at spawn time (catalog api= is only
+    the default when adding a project).
 LLM_API_URL, LLM_API_KEY, LLM_MODEL, LLM_FORMAT   optional — same shape as
     plugins-builtin/router/main.py. If LLM_API_KEY is unset, free text that
     doesn't match an exact command just gets the command list back.
@@ -265,22 +266,53 @@ async def sync_git_plugin(plugin_name: str, plugin: dict) -> None:
             _log(f"plugin {plugin_name!r}: git pull failed (exit {proc.returncode}) - "
                  f"running existing checkout: {err.decode(errors='replace').strip()[:200]}")
 
-def _resolve_api_env(plugin: dict) -> dict:
-    """A catalog entry may declare `"api": "<name>"` (see apis.py) instead
-    of embedding its own URL/key — resolved fresh on every spawn (not at
-    `catalog add` time) so rotating a key in apis.json takes effect on the
-    plugin's next restart, no re-add needed. Silently empty if the plugin
-    doesn't declare one, or the name isn't registered — a plugin that needs
-    an API should treat a blank AI_API_KEY as a real config error and say
-    so itself, same as SIJBA_TOKEN's own "required" checks."""
-    api_name = plugin.get("api")
+def _pick_project_api(plugin: dict, explicit: Optional[str] = None) -> Optional[str]:
+    """Which apis.json name a new project should store.
+
+    `--api` wins (`none` clears). Else the catalog plugin's default, if
+    still registered. Else — only when the catalog opts in with a truthy
+    default — the sole registered API, or the first alphabetically.
+    Plugins with `api: null` (cursor, claude, …) get nothing unless
+    `--api` was passed.
+    """
+    if explicit is not None:
+        return None if explicit.lower() == "none" else explicit
+    default = plugin.get("api")
+    if not default:
+        return None
+    if apis.get(default):
+        return default
+    names = sorted(apis.list_apis())
+    return names[0] if names else None
+
+
+def _project_api_name(entry: dict, plugin: Optional[dict] = None) -> Optional[str]:
+    """Live API binding for a project. Project field wins; if the key is
+    absent (pre-migration), fall back to the catalog default."""
+    if "api" in entry:
+        return entry.get("api")
+    return (plugin or {}).get("api")
+
+
+def _resolve_api_env(entry: dict, plugin: Optional[dict] = None) -> dict:
+    """Resolve the project's apis.py name to AI_API_* env vars — fresh on
+    every spawn so rotating a key in apis.json takes effect on the next
+    restart, no re-add needed. Silently empty if the project has no api,
+    or the name isn't registered — a plugin that needs an API should treat
+    a blank AI_API_KEY as a real config error and say so itself, same as
+    SIJBA_TOKEN's own "required" checks."""
+    api_name = _project_api_name(entry, plugin)
     if not api_name:
         return {}
-    entry = apis.get(api_name)
-    if entry is None:
-        _log(f"catalog plugin references unknown api {api_name!r} — see 'apis list'")
+    api_entry = apis.get(api_name)
+    if api_entry is None:
+        _log(f"project references unknown api {api_name!r} — see 'apis list'")
         return {}
-    return {"AI_API_NAME": api_name, "AI_API_URL": entry["url"], "AI_API_KEY": entry.get("key", "")}
+    return {
+        "AI_API_NAME": api_name,
+        "AI_API_URL": api_entry["url"],
+        "AI_API_KEY": api_entry.get("key", ""),
+    }
 
 
 def _spawn_command(name: str, entry: dict, plugin: dict) -> tuple[list[str], dict, str]:
@@ -294,7 +326,7 @@ def _spawn_command(name: str, entry: dict, plugin: dict) -> tuple[list[str], dic
         # in $HOME, where `claude` then refused to run at all).
         raise RuntimeError(f"{name}: project path {entry['path']!r} is not absolute — fix registry.json")
     env = _spawn_env(name, entry)
-    env.update(_resolve_api_env(plugin))
+    env.update(_resolve_api_env(entry, plugin))
     # Catalog-level, per-plugin overrides (e.g. cursor's CURSOR_CMD pointing
     # at an absolute path) — kept out of the shared EnvironmentFile, which
     # every plugin kind inherits via _spawn_env's dict(os.environ), so a
@@ -316,7 +348,7 @@ def _spawn_command(name: str, entry: dict, plugin: dict) -> tuple[list[str], dic
             "-e", f"PROJECT_DESCRIPTION={entry.get('description', '')}",
             "-e", "REGISTRY_FILE=/registry.json",
         ]
-        for key, val in {**_resolve_api_env(plugin), **plugin.get("env", {})}.items():
+        for key, val in {**_resolve_api_env(entry, plugin), **plugin.get("env", {})}.items():
             cmd += ["-e", f"{key}={val}"]
         cmd.append(plugin["image"])
         # Env vars for a container go via -e above, not the docker CLI's own env.
@@ -354,7 +386,11 @@ def _spawn_command(name: str, entry: dict, plugin: dict) -> tuple[list[str], dic
         # this, not all of `env`, since everything else already matches
         # what the server captured at its own start (the controller's own
         # os.environ doesn't change at runtime).
-        dynamic_env = {**_dynamic_env(name, entry), **_resolve_api_env(plugin), **catalog.expand_env(plugin.get("env"))}
+        dynamic_env = {
+            **_dynamic_env(name, entry),
+            **_resolve_api_env(entry, plugin),
+            **catalog.expand_env(plugin.get("env")),
+        }
         env_flags = " ".join(f"-e {shlex.quote(f'{k}={v}')}" for k, v in dynamic_env.items())
         tmux_cmd = (
             f"tmux new-session -A -s {shlex.quote(session_name)} {env_flags} "
@@ -727,12 +763,15 @@ def _trust_claude_dir(path: str) -> None:
 
 
 async def cmd_add(name: str, path: Optional[str] = None, plugin: str = "claude-remote-control",
-                  description: str = "") -> str:
+                  description: str = "", api: Optional[str] = None) -> str:
     global _pending_mkdir_retry
     plugin = catalog.canonical(plugin)
     plugin_entry = catalog.get(plugin)
     if plugin_entry is None:
         return f"Unknown plugin {plugin!r}. See 'catalog list'."
+    if api is not None and api.lower() != "none" and apis.get(api) is None:
+        return f"No such api: {api}. See 'apis list' (or 'apis add {api} --url …')."
+    project_api = _pick_project_api(plugin_entry, api)
     # Project name becomes the chat trigger AND the channel label
     # ("Cursor: <name>"). Naming a project after a catalog plugin
     # (case-insensitive — "Cursor" vs "cursor") collides with the plugin
@@ -761,7 +800,7 @@ async def cmd_add(name: str, path: Optional[str] = None, plugin: str = "claude-r
             # one unambiguous default location (workspace root top level,
             # see registry.mkdir), while an explicit wrong path gives no
             # safe way to guess which org subdirectory was actually meant.
-            _pending_mkdir_retry = {"name": name, "plugin": plugin}
+            _pending_mkdir_retry = {"name": name, "plugin": plugin, "api": api, "description": description}
             return f"No directory found for {name!r}. Use 'mkdir {name}' to create one first, or pass --path."
     elif not Path(path).expanduser().is_absolute() or not Path(path).expanduser().is_dir():
         # A bare name mistaken for an explicit path (e.g. the LLM tool-call
@@ -800,9 +839,10 @@ async def cmd_add(name: str, path: Optional[str] = None, plugin: str = "claude-r
     except Exception as exc:
         return f"Fetch failed: {exc}"
     _trust_claude_dir(path)
-    entry = registry.add(name, path, plugin, description)
+    entry = registry.add(name, path, plugin, description, project_api)
     start_supervising(name)
-    return f"Added {name}: {entry['plugin']} @ {entry['path']}, starting."
+    api_note = f", api={entry['api']}" if entry.get("api") else ""
+    return f"Added {name}: {entry['plugin']} @ {entry['path']}{api_note}, starting."
 
 
 # ---------------------------------------------------------------------------
@@ -848,7 +888,10 @@ async def _check_pending_mkdir_retry(text: str) -> Optional[str]:
         path = registry.mkdir(pending["name"])
     except FileExistsError as exc:
         return str(exc)
-    return await cmd_add(pending["name"], path, pending["plugin"])
+    return await cmd_add(
+        pending["name"], path, pending["plugin"],
+        pending.get("description", ""), pending.get("api"),
+    )
 
 
 def _core_http_base() -> str:
@@ -890,6 +933,17 @@ def cmd_allow_inject(name: str, allowed: bool) -> str:
     return f"{channel_id}: can_inject = {allowed}"
 
 
+def _format_api_name(api_name: Optional[str]) -> str:
+    """Human-readable API binding (no secrets)."""
+    if not api_name:
+        return "(none — no AI_API_URL/KEY injected)"
+    api_entry = apis.get(api_name)
+    if api_entry is None:
+        return f"{api_name} (unknown — see 'apis list')"
+    key_state = "key set" if api_entry.get("key") else "no key"
+    return f"{api_name} → {api_entry.get('url')} [{key_state}]"
+
+
 def cmd_status(name: str) -> str:
     entry = registry.get(name)
     if entry is None:
@@ -897,11 +951,35 @@ def cmd_status(name: str) -> str:
     live = "running" if name in _procs else ("supervised (starting/backoff)" if name in _supervisors else "stopped")
     created = f" (created {_age(entry['created_at'])})" if entry.get("created_at") else ""
     changed = f" ({_age(entry['status_changed_at'])})" if entry.get("status_changed_at") else ""
+    plugin_name = entry["plugin"]
+    plugin = catalog.get(plugin_name)
+    env = (plugin or {}).get("env") or {}
+    env_line = ", ".join(f"{k}={v}" for k, v in sorted(env.items())) if env else "(none)"
+    api_name = _project_api_name(entry, plugin)
     return (
-        f"{name}\n  path: {entry['path']}\n  plugin: {entry['plugin']}\n"
+        f"{name}\n  path: {entry['path']}\n  plugin: {plugin_name}\n"
         f"  status: {entry['status']}{changed}\n  live: {live}{created}\n"
-        f"  description: {entry.get('description') or '(none — the plugin falls back to the README.md)'}"
+        f"  api: {_format_api_name(api_name)}\n"
+        f"  plugin env: {env_line}\n"
+        f"  description: {entry.get('description') or '(none — the plugin falls back to the README.md)'}\n"
+        f"  (api is per project — change with `set-api {name} <api-name|none>`; "
+        f"takes effect on next restart of this project)"
     )
+
+
+def cmd_set_api(name: str, api: Optional[str]) -> str:
+    """Point an existing project at an apis.json entry (or clear it)."""
+    if registry.get(name) is None:
+        return f"No such project: {name}"
+    if api and apis.get(api) is None:
+        return f"No such api: {api}. See 'apis list' (or 'apis add {api} --url …')."
+    registry.set_api(name, api)
+    if api:
+        return (
+            f"{name}: api set to {api} ({_format_api_name(api)}). "
+            f"Restart this project to pick it up (e.g. pause+restore)."
+        )
+    return f"{name}: api cleared. Restart this project to pick it up."
 
 
 async def cmd_archive(name: str) -> str:
@@ -969,7 +1047,8 @@ def cmd_catalog_list() -> str:
             api_entry = apis.get(api_name)
             configured = bool(api_entry and api_entry.get("key"))
             flag = "" if configured else ", no key set — see 'apis list'"
-            api_note = f" [needs api: {api_name}{flag}]"
+            url = (api_entry or {}).get("url") or "?"
+            api_note = f" [default api: {api_name} → {url}{flag}]"
         lines.append(f"- {name} [{p['kind']}]: {detail}{desc}{api_note}")
     return "\n".join(lines)
 
@@ -1032,6 +1111,25 @@ def cmd_catalog_set_env(name: str, env: dict) -> str:
     return f"Catalog: {name} env updated ({merged_env})"
 
 
+def cmd_catalog_set_api(name: str, api: Optional[str]) -> str:
+    """Set the default api for *new* projects of this catalog plugin.
+    Existing projects keep their own binding — change those with set-api."""
+    if api and apis.get(api) is None:
+        return f"No such api: {api}. See 'apis list' (or 'apis add {api} --url …')."
+    entry = catalog.set_api(name, api)
+    if entry is None:
+        return f"No such plugin: {name}"
+    if api:
+        return (
+            f"Catalog: {name} default api set to {api} ({_format_api_name(api)}). "
+            f"Only affects new projects — existing ones: `set-api <project> …`."
+        )
+    return (
+        f"Catalog: {name} default api cleared. "
+        f"Only affects new projects — existing ones: `set-api <project> …`."
+    )
+
+
 def cmd_catalog_remove(name: str) -> str:
     if not catalog.remove(name):
         return f"No such plugin: {name}"
@@ -1092,14 +1190,16 @@ def _parse_args(rest: str) -> tuple[list[str], dict[str, str]]:
 
 
 HELP = (
-    "Commands: list | add <name> [--path P] [--plugin cursor|claude-remote-control|...] [--desc D] | "
-    "mkdir <name> [--root R] | paths [filter] | status <name> | "
+    "Commands: list | add <name> [--path P] [--plugin cursor|claude-remote-control|...] [--api A] [--desc D] | "
+    "mkdir <name> [--root R] | paths [filter] | status|show|detail <name> | "
+    "set-api <name> <api|none> | "
     "archive <name> | pause <name> | restore <name> | remove <name> [--wipe] | log [n] | "
     "allow-inject <name> true|false | "
     "catalog list | catalog add <name> --git URL [--ref R] [--api A] [--env K=V,K2=V2] [--desc D] | "
     "catalog add <name> --docker IMAGE [--api A] [--env K=V] [--desc D] | "
     "catalog add <name> --local \"cmd {name} {work_dir}\" [--api A] [--env K=V] [--desc D] | "
-    "catalog set-env <name> --env K=V,K2=V2 | catalog remove <name> | "
+    "catalog set-env <name> --env K=V,K2=V2 | catalog set-api <name> <api|none> (default for new projects) | "
+    "catalog remove <name> | "
     "apis list | apis add <name> --url URL [--key K] [--desc D] | "
     "apis set-key <name> <key> | apis remove <name> | "
     "pull [plugin|project] (update plugin code, restart what changed) | "
@@ -1132,11 +1232,19 @@ async def dispatch_command(text: str) -> Optional[str]:
         if cmd == "add":
             pos, flags = _parse_args(rest)
             if not pos:
-                return "usage: add <name> [--path P] [--plugin cursor|claude-remote-control|...]"
+                return "usage: add <name> [--path P] [--plugin cursor|claude-remote-control|...] [--api A]"
             if len(pos) > 1:
                 return None  # extra words = free text, not an exact command (names with spaces must be quoted)
             return await cmd_add(pos[0], flags.get("path"), flags.get("plugin", "claude-remote-control"),
-                                 flags.get("desc", ""))
+                                 flags.get("desc", ""), flags.get("api"))
+        if cmd == "set-api":
+            pos, _ = _parse_args(rest)
+            if len(pos) < 2:
+                return "usage: set-api <name> <api-name|none>"
+            if len(pos) > 2:
+                return None
+            api_arg = pos[1]
+            return cmd_set_api(pos[0], None if api_arg.lower() == "none" else api_arg)
         if cmd == "catalog":
             sub, _, subrest = rest.strip().partition(" ")
             pos, flags = _parse_args(subrest)
@@ -1158,11 +1266,19 @@ async def dispatch_command(text: str) -> Optional[str]:
                 if not pos or "env" not in flags:
                     return "usage: catalog set-env <name> --env K=V,K2=V2"
                 return cmd_catalog_set_env(pos[0], _parse_env_flag(flags["env"]))
+            if sub == "set-api":
+                if len(pos) < 2:
+                    return "usage: catalog set-api <name> <api-name|none>"
+                api_arg = pos[1]
+                return cmd_catalog_set_api(pos[0], None if api_arg.lower() == "none" else api_arg)
             if sub == "remove":
                 if not pos:
                     return "usage: catalog remove <name>"
                 return cmd_catalog_remove(pos[0])
-            return "usage: catalog list | catalog add <name> --git URL|--docker IMAGE [--api A] [--env K=V] | catalog set-env <name> --env K=V | catalog remove <name>"
+            return (
+                "usage: catalog list | catalog add <name> --git URL|--docker IMAGE [--api A] [--env K=V] | "
+                "catalog set-env <name> --env K=V | catalog set-api <name> <api|none> | catalog remove <name>"
+            )
         if cmd == "apis":
             sub, _, subrest = rest.strip().partition(" ")
             pos, flags = _parse_args(subrest)
@@ -1181,10 +1297,10 @@ async def dispatch_command(text: str) -> Optional[str]:
                     return "usage: apis remove <name>"
                 return cmd_apis_remove(pos[0])
             return "usage: apis list | apis add <name> --url URL [--key K] | apis set-key <name> <key> | apis remove <name>"
-        if cmd == "status":
+        if cmd in ("status", "show", "detail"):
             pos, _ = _parse_args(rest)
             if not pos:
-                return "usage: status <name>"
+                return f"usage: {cmd} <name>"
             if len(pos) > 1:
                 return None  # extra words = free text, not an exact command (names with spaces must be quoted)
             return cmd_status(pos[0])
@@ -1281,7 +1397,9 @@ TOOLS = [
         "description": "Register a project and start its session, using a plugin from the catalog "
                         "(see list_catalog). Omit path to auto-search by name. "
                         "name is the chat trigger / channel Label — NEVER a catalog plugin "
-                        "name like 'cursor' or 'claude-remote-control' (those go in plugin=).",
+                        "name like 'cursor' or 'claude-remote-control' (those go in plugin=). "
+                        "Optional api= picks which apis.json entry this project uses "
+                        "(default: catalog plugin default, else sole/first registered API).",
         "parameters": {"type": "object", "properties": {
             "name": {"type": "string", "description": "project name = chat trigger / Label "
                 "(e.g. 'sijba-root'). Not the plugin. Must not equal a catalog plugin name."},
@@ -1289,11 +1407,23 @@ TOOLS = [
             "plugin": {"type": "string", "description": "catalog plugin name, e.g. 'claude-remote-control', 'cursor', or a custom one"},
             "description": {"type": "string", "description": "one sentence on what the project is about — "
                 "becomes the channel hint the router uses to pick this channel"},
+            "api": {"type": "string", "description": "apis.json entry name for this project "
+                "(AI_API_URL/KEY). Omit to use the catalog default / sole-or-first API."},
         }, "required": ["name"]},
     }},
     {"type": "function", "function": {
-        "name": "status", "description": "Show details for one project.",
+        "name": "status", "description": "Show details for one project (incl. which API it uses).",
         "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+    }},
+    {"type": "function", "function": {
+        "name": "set_project_api",
+        "description": "Point an existing project at an apis.json entry (or 'none' to clear). "
+                        "Per-project — two channels on the same plugin can use different APIs. "
+                        "Takes effect after the project is restarted.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string"},
+            "api": {"type": "string", "description": "apis.json name, or 'none' to clear"},
+        }, "required": ["name", "api"]},
     }},
     {"type": "function", "function": {
         "name": "archive_project", "description": "Stop a project's session, no auto-restart.",
@@ -1328,8 +1458,8 @@ TOOLS = [
     }},
     {"type": "function", "function": {
         "name": "list_apis",
-        "description": "List registered AI APIs (name, URL, whether a key is configured) that a plugin can "
-                        "reference via api=. Never returns the actual key.",
+        "description": "List registered AI APIs (name, URL, whether a key is configured) that a project can "
+                        "reference via api=/set_project_api. Never returns the actual key.",
         "parameters": {"type": "object", "properties": {}},
     }},
     {"type": "function", "function": {
@@ -1339,9 +1469,9 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "name": {"type": "string"}, "url": {"type": "string"},
             "ref": {"type": "string"}, "description": {"type": "string"},
-            "api": {"type": "string", "description": "name of an existing entry in list_apis whose "
-                    "URL/key this plugin needs injected as AI_API_URL/AI_API_KEY. Must already exist — "
-                    "this never creates or edits an api entry."},
+            "api": {"type": "string", "description": "default apis.json entry for *new* projects of "
+                    "this plugin (AI_API_URL/KEY). Must already exist — this never creates an api entry. "
+                    "Live binding is per project (set_project_api)."},
         }, "required": ["name", "url"]},
     }},
     {"type": "function", "function": {
@@ -1384,9 +1514,11 @@ _TOOL_IMPL = {
     "list_paths": lambda **kw: cmd_paths(kw.get("filter", "")),
     "mkdir": lambda **kw: cmd_mkdir(kw["name"], kw.get("root")),
     "add_project": lambda **kw: cmd_add(kw["name"], kw.get("path"), kw.get("plugin", "claude-remote-control"),
-                                        kw.get("description", "")),
+                                        kw.get("description", ""), kw.get("api")),
     "describe_project": lambda **kw: cmd_describe(kw["name"], kw.get("description")),
     "status": lambda **kw: cmd_status(kw["name"]),
+    "set_project_api": lambda **kw: cmd_set_api(
+        kw["name"], None if str(kw.get("api", "")).lower() == "none" else kw.get("api")),
     "archive_project": lambda **kw: cmd_archive(kw["name"]),
     "restore_project": lambda **kw: cmd_restore(kw["name"]),
     "pull_updates": lambda **kw: cmd_pull(kw.get("target")),
@@ -1408,7 +1540,9 @@ SYSTEM_PROMPT = (
     "catalog entries' names/descriptions precisely. If the chosen plugin's listing "
     "says '[needs api: X, no key set]', add_project will still start it, but say so up "
     "front — the session will fail until a human runs 'controller apis set-key X ...'; "
-    "never try to set the key yourself, you have no tool for that. A bare request for 'Claude' / "
+    "never try to set the key yourself, you have no tool for that. API binding is per "
+    "project (add_project api= / set_project_api), not shared across all uses of a plugin. "
+    "A bare request for 'Claude' / "
     "'Claude Code' / 'a Claude session' / 'remote control' / 'pair with my phone' "
     "means the 'claude-remote-control' plugin (an interactive Claude Code session). Use "
     "'cursor' only when they explicitly say Cursor. "

@@ -8,9 +8,10 @@ the registry (locked read-modify-write), but the file itself is meant to be
 readable/reviewable on its own.
 
 A plugin entry may carry an optional `api` field naming an entry in
-apis.py's registry (e.g. "openrouter") — the actual URL/key live there, not
-here, since apis.json holds secrets and this file doesn't. `controller.py`
-resolves `api` at spawn time and injects it into the plugin's environment.
+apis.py's registry (e.g. "openrouter") — that is only the *default* for
+new projects created with this plugin. The live binding lives on each
+project in registry.json (`set-api <project> …`); spawn injects that
+project's API as AI_API_URL/KEY/NAME. Secrets stay in apis.json.
 """
 from __future__ import annotations
 
@@ -158,6 +159,22 @@ def add_local(
     return _add(name, {
         "kind": "local", "command": command, "description": description, "api": api, "env": env or {},
     })
+
+
+def set_api(name: str, api: Optional[str]) -> Optional[dict]:
+    """Set or clear the catalog entry's `api` reference (apis.py name). Returns
+    the updated entry, or None if the plugin is not in the catalog."""
+    name = canonical(name)
+    with _locked() as data:
+        entry = data.get(name)
+        if entry is None:
+            return None
+        if api:
+            entry["api"] = api
+        else:
+            entry.pop("api", None)
+        data[name] = entry
+        return dict(entry)
 
 
 def remove(name: str) -> bool:

@@ -1,6 +1,7 @@
 """Project registry: the single source of truth for which projects the
 controller knows about, where they live, which catalog plugin runs them,
-and whether they should currently be running.
+which AI API (apis.py name) they use at spawn time, and whether they
+should currently be running.
 
 A JSON file, not a database — matches the "config is JSON/YAML, readable
 without a framework diagram" spirit of the rest of sijba. Both controller.py
@@ -59,8 +60,17 @@ def _locked() -> Iterator[dict]:
             raw = f.read().strip()
             data = json.loads(raw) if raw else _default_data()
             for entry in (data.get("projects") or {}).values():  # plugins that were renamed
-                if isinstance(entry, dict) and entry.get("plugin") in catalog.ALIASES:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("plugin") in catalog.ALIASES:
                     entry["plugin"] = catalog.canonical(entry["plugin"])
+                # One-time migration: API used to live only on the catalog
+                # plugin (so every pi project shared one). Copy the catalog
+                # default onto projects that have no project-level api yet.
+                if "api" not in entry:
+                    plugin = catalog.get(entry.get("plugin") or "")
+                    if plugin and plugin.get("api"):
+                        entry["api"] = plugin["api"]
             yield data
             tmp = REGISTRY_FILE.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
@@ -88,7 +98,8 @@ def get(name: str) -> Optional[dict]:
     return load()["projects"].get(name)
 
 
-def add(name: str, path: str, plugin: str, description: str = "") -> dict:
+def add(name: str, path: str, plugin: str, description: str = "",
+        api: Optional[str] = None) -> dict:
     if catalog.get(plugin) is None:
         raise ValueError(f"unknown plugin {plugin!r} — see 'catalog list'")
     path = str(Path(path).expanduser())
@@ -124,8 +135,25 @@ def add(name: str, path: str, plugin: str, description: str = "") -> dict:
         }
         if description:
             entry["description"] = description
+        if api:
+            entry["api"] = api
         data["projects"][name] = entry
         return dict(entry)
+
+
+def set_api(name: str, api: Optional[str]) -> None:
+    """Point this project at an apis.py entry (or clear it with api=None).
+    Stored on the project so two channels on the same catalog plugin can
+    use different APIs. Takes effect on the project's next spawn."""
+    with _locked() as data:
+        if name not in data["projects"]:
+            raise KeyError(name)
+        if api:
+            data["projects"][name]["api"] = api
+        else:
+            # Explicit none — keep the key so spawn does not fall back to
+            # the catalog plugin's default.
+            data["projects"][name]["api"] = None
 
 
 def set_can_inject(name: str, allowed: bool) -> None:

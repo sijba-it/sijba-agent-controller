@@ -108,10 +108,11 @@ channel, and relays sijba chat into the active RC session.
 
 ```
 list                                     all projects + live status
-add <name> [--path P] [--plugin T] [--desc D]  register + start; --desc = see describe
+add <name> [--path P] [--plugin T] [--api A] [--desc D]  register + start; --api = per-project AI API
 mkdir <name> [--root R]                  create a new project dir (does not register)
 paths [filter]                           search directories under WORKSPACE_ROOTS
-status <name>                            details for one project
+status|show|detail <name>               details for one project (incl. which api it uses)
+set-api <name> <api|none>                point this project at an apis.json entry (or clear it)
 archive <name>                           stop, no auto-restart
 pause <name>                             stop, no auto-restart (until resumed)
 restore <name> / resume <name>           reactivate
@@ -141,6 +142,7 @@ catalog add <name> --git URL [--ref R] [--api A]     register a git-sourced plug
 catalog add <name> --docker IMAGE [--api A]          register a docker-sourced plugin
 catalog add <name> --local "cmd" [--api A]           register a local-command plugin
 catalog set-env <name> --env K=V,K2=V2   update env overrides on an existing plugin (e.g. pi's PI_MODEL)
+catalog set-api <name> <api|none>        default api for *new* projects of this plugin
 catalog remove <name>                    remove a plugin from the catalog
 apis list                                registered AI APIs (name, URL, key set y/n)
 apis add <name> --url URL [--key K]      register a new AI API
@@ -148,13 +150,17 @@ apis set-key <name> <key>                set/rotate an API's key
 apis remove <name>                       remove an API from the registry
 ```
 
-`--api A` names an entry from `apis list` (e.g. `openrouter`) whose
-URL/key the plugin needs at runtime, injected as `AI_API_URL`/`AI_API_KEY`/
-`AI_API_NAME` — see `apis.py`. `apis add`/`set-key`/`remove` write secrets,
-so — like `catalog remove` — they're exact-syntax-only, never exposed to
-the LLM tool-calling layer; that layer only gets a read-only `list_apis`
-(no key values) to decide whether a plugin it wants to add is actually
-usable yet.
+`--api A` on `add` / `set-api` names an entry from `apis list` (e.g.
+`openrouter`) whose URL/key that **project** gets as `AI_API_URL`/
+`AI_API_KEY`/`AI_API_NAME` at spawn — see `apis.py`. Two channels on the
+same plugin can use different APIs. If omitted at `add`, the catalog
+plugin's default is used (else the sole/first registered API when the
+plugin opts in). `catalog … --api` / `catalog set-api` only set that
+default for new projects. `apis add`/`set-key`/`remove` write secrets, so
+— like `catalog remove` — they're exact-syntax-only, never exposed to the
+LLM tool-calling layer; that layer only gets a read-only `list_apis` (no
+key values) to decide whether a plugin it wants to add is actually usable
+yet.
 
 Per-project channel (`<plugin>:<name>`, trigger `<name> ...`): plain text
 goes to the agent; `/archive`, `/pause`, `/log [n]` are handled locally the
