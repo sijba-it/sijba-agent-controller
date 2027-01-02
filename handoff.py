@@ -78,7 +78,7 @@ def render(name: str, old: str, new: str, messages: list[dict]) -> str:
     cut = False
     for msg in reversed(messages):
         text = (msg.get("text") or "").strip()
-        who = {"user": "User", "bot": f"Agent ({old})"}.get(msg.get("role") or "")
+        who = {"user": "User", "bot": "Agent"}.get(msg.get("role") or "")
         if not text or who is None:
             continue
         part = f"### {who}, {msg.get('ts') or '?'}\n\n{text}\n"

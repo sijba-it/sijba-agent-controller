@@ -175,13 +175,18 @@ Free text that doesn't match the exact syntax above falls back to an
 optional LLM tool-calling turn (OpenRouter-style, same env vars as
 `plugins-builtin/router/main.py`) if `LLM_API_KEY` is set — the model can
 only call the same `cmd_*` functions the exact commands use, never execute
-anything itself.
+anything itself. Every tool call of such a turn is listed below the reply with
+its arguments and the first line of its result, also when the turn failed half
+way. The list comes from the controller, not from the model.
 
 ### Switching the agent
 
 `switch Finance claude` runs the project `Finance` with another catalog plugin (`claude` is short for
 `claude-remote-control`). Folder, name and description stay. The channel id contains the plugin name, so the
 project gets a new channel (`claude-remote-control:Finance`); a turn that is still running is cut off.
+
+The chat history and the push switch move along to the new channel (Core: `POST /api/admin/channels/rename`), so
+the app shows one continuous thread. With an older Core the history stays under the old channel id.
 
 What happens to the context (`handoff.py`):
 

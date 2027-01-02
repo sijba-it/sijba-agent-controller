@@ -55,6 +55,7 @@ def env(tmp_path, monkeypatch):
     e = Env()
     e.work, e.home, e.spawned, e.posted, e.calls = work, home, [], [], []
     e.child = ["sleep", "60"]
+    e.renamed, e.old_core = [], False
 
     async def fetched(*_):
         pass
@@ -73,6 +74,11 @@ def env(tmp_path, monkeypatch):
             # not there on the first poll, like a plugin that is still starting
             up = e.calls.count(path) > 1
             return [{"channel_id": "claude-remote-control:p x"}] if up else []
+        if path == "/api/admin/channels/rename":
+            if e.old_core:
+                raise OSError("HTTP Error 404: Not Found")
+            e.renamed.append((body["from"], body["to"], set(controller._procs)))
+            return {}
         e.posted.append(body)
         return {"id": "1"}
 
@@ -109,9 +115,17 @@ def test_cursor_to_claude_hands_the_chat_over(env):
     assert path.stat().st_mode & 0o077 == 0
     status = subprocess.run(["git", "-C", str(env.work), "status", "--porcelain"], capture_output=True, text=True)
     assert status.stdout == ""
+    assert env.renamed == [("cursor:p x", "claude-remote-control:p x", set())]  # while nobody is running
     assert len(env.posted) == 1
     assert env.posted[0]["target"] == "claude-remote-control:p x"
     assert path.name in env.posted[0]["text"]
+
+
+def test_old_core_without_rename_still_switches(env):
+    env.old_core = True
+    reply, _, _ = run(env, 'switch "p x" claude')
+    assert "stays under the old channel cursor:p x" in reply
+    assert env.spawned == ["cursor", "claude-remote-control"] and len(env.posted) == 1
 
 
 def test_switch_does_not_wait_for_the_crash_backoff(env):
@@ -130,7 +144,7 @@ def test_claude_to_claude_keeps_the_session(env):
     reply, _, _ = run(env, 'switch "p x" claude', old="claude-headless")
     assert "same session" in reply
     assert json.loads((env.work / ".sijba-remote-control.json").read_text()) == {"session_id": SID, "k": 1}
-    assert env.calls == []
+    assert env.calls == ["/api/admin/channels/rename"]
 
 
 def test_missing_claude_transcript_falls_back_to_the_file(env):
@@ -156,7 +170,7 @@ def test_session_spec_rejects_paths_and_other_stores_do_not_match(tmp_path):
 def test_no_context(env):
     reply, _, _ = run(env, 'switch "p x" claude --no-context')
     assert "none handed over" in reply
-    assert env.calls == [] and not list(env.work.glob(".sijba-handoff*"))
+    assert env.calls == ["/api/admin/channels/rename"] and not list(env.work.glob(".sijba-handoff*"))
 
 
 def test_unreadable_chat_leaves_the_old_agent_running(env, monkeypatch):

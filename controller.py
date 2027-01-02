@@ -1049,6 +1049,13 @@ async def cmd_switch(name: str, plugin: str, api: Optional[str] = None, context:
         except OSError as exc:
             session_id = None
             notes.append(f"Could not hand over the session ({exc}).")
+    try:  # the old agent is stopped and the new one not started: nobody writes to either thread now
+        await asyncio.to_thread(_core_request, "POST", "/api/admin/channels/rename",
+                                {"from": f"{old}:{name}", "to": f"{new}:{name}"})
+    except (OSError, ValueError) as exc:
+        _log(f"{name}: chat history not moved to the new channel: {exc}")
+        notes.append(f"The chat history stays under the old channel {old}:{name} ({exc}). "
+                     "Moving it needs a newer sijba Core.")
     _trust_claude_dir(entry["path"])
     registry.set_plugin(name, new, project_api)
     start_supervising(name)
@@ -1787,6 +1794,18 @@ LLM_HISTORY_TTL = 900  # seconds
 _llm_history_last_at = 0.0
 
 
+def _tool_call_line(fn_name: str, fn_args: dict, result: str) -> str:
+    """One line for the chat: what the LLM called and the first line of what came back."""
+    def short(value: object, limit: int) -> str:
+        text = " ".join(str(value).split()).replace("`", "'")
+        return text if len(text) <= limit else text[:limit - 1] + "…"
+
+    args = ", ".join(f"{k}={short(v, 120)}" for k, v in fn_args.items())
+    lines = result.strip().splitlines() or ["(empty)"]
+    more = f" (+{len(lines) - 1} lines)" if len(lines) > 1 else ""
+    return f"- `{fn_name}({args})` → {short(lines[0], 160)}{more}"
+
+
 async def run_llm_turn(user_text: str) -> str:
     global _llm_history_last_at
     if not LLM_API_KEY:
@@ -1801,6 +1820,7 @@ async def run_llm_turn(user_text: str) -> str:
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + _llm_history[-LLM_HISTORY_TURNS:]
 
     final_reply = "Gave up after 5 tool-call rounds."
+    calls: list[str] = []  # shown below the reply, whatever the model itself claims to have done
     loop = asyncio.get_event_loop()
     for _ in range(5):
         try:
@@ -1839,11 +1859,13 @@ async def run_llm_turn(user_text: str) -> str:
                 except Exception as exc:
                     result = f"error: {exc}"
             _log(f"llm tool_call {fn_name}({fn_args}) -> {str(result)[:200]!r}")
+            calls.append(_tool_call_line(fn_name, fn_args, str(result)))
             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": str(result)})
 
     _llm_history.append({"role": "assistant", "content": final_reply})
     del _llm_history[:-LLM_HISTORY_TURNS]
-    return final_reply
+    # Not part of the history: the model would start to write such a list itself instead of calling tools.
+    return final_reply + ("\n\n**Tool calls:**\n" + "\n".join(calls) if calls else "")
 
 
 # ---------------------------------------------------------------------------
