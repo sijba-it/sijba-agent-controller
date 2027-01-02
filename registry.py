@@ -156,6 +156,19 @@ def set_api(name: str, api: Optional[str]) -> None:
             data["projects"][name]["api"] = None
 
 
+def set_plugin(name: str, plugin: str, api: Optional[str]) -> None:
+    """Run this project with another catalog plugin from its next spawn on (see `switch`)."""
+    if catalog.get(plugin) is None:
+        raise ValueError(f"unknown plugin {plugin!r} — see 'catalog list'")
+    with _locked() as data:
+        if name not in data["projects"]:
+            raise KeyError(name)
+        entry = data["projects"][name]
+        entry["plugin"] = plugin
+        entry["api"] = api  # None is stored too, see set_api
+        entry.pop("can_inject", None)  # granted per channel id, which has just changed
+
+
 def set_can_inject(name: str, allowed: bool) -> None:
     """Local record only — the authoritative flag lives in sijba Core's
     own channel_permissions.yaml (core/channel_permissions.py), checked

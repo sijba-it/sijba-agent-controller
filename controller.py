@@ -45,6 +45,7 @@ import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +55,7 @@ import websockets
 
 import apis
 import catalog
+import handoff
 import registry
 import selfupdate
 from exit_codes import EXIT_ARCHIVED, EXIT_PAUSED
@@ -933,6 +935,138 @@ def cmd_allow_inject(name: str, allowed: bool) -> str:
     return f"{channel_id}: can_inject = {allowed}"
 
 
+def _core_request(method: str, path: str, body: Optional[dict] = None) -> object:
+    """One call to Core's HTTP API -> parsed JSON. Blocking: use asyncio.to_thread."""
+    req = urllib.request.Request(
+        f"{_core_http_base()}{path}", method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {SIJBA_TOKEN}",
+            "User-Agent": "sijba-agent-controller",  # see cmd_allow_inject
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read())
+
+
+HANDOFF_WAIT = 180.0  # how long the new plugin may take to register its channel
+HANDOFF_POLL = 2.0
+_background: set[asyncio.Task] = set()  # the event loop itself only keeps weak references
+
+
+async def _deliver_handoff(name: str, plugin: str, text: str) -> None:
+    """Once the new plugin's channel is up, send it the handoff prompt as a normal chat message.
+    (Core drops a message for a channel that is not registered yet, hence the wait.)"""
+    channel_id = f"{plugin}:{name}"
+    deadline = time.monotonic() + HANDOFF_WAIT
+    while time.monotonic() < deadline:
+        if (registry.get(name) or {}).get("plugin") != plugin:
+            return  # removed or switched again in the meantime
+        try:
+            channels = await asyncio.to_thread(_core_request, "GET", "/api/plugin/channels")
+            if any(c.get("channel_id") == channel_id for c in channels):
+                await asyncio.to_thread(_core_request, "POST", "/api/message", {
+                    "text": text, "target": channel_id, "chat_id": channel_id, "source": "web",
+                })
+                _log(f"{name}: handoff sent to {channel_id}")
+                return
+        except (OSError, ValueError) as exc:
+            _log(f"{name}: handoff to {channel_id} failed, trying again: {exc}")
+        await asyncio.sleep(HANDOFF_POLL)
+    _log(f"{name}: handoff not delivered, {channel_id} did not come up within {HANDOFF_WAIT:.0f}s")
+
+
+async def _stop_supervising(name: str) -> None:
+    """Stop the process *and* its supervisor task, so a new one can start right away."""
+    task = _supervisors.get(name)
+    if task is not None and name not in _procs:
+        task.cancel()  # in its backoff sleep (or still fetching): nothing to terminate
+    await stop_process(name, "switched")
+    if task is not None:
+        _, pending = await asyncio.wait({task}, timeout=15)
+        if pending:
+            task.cancel()
+            await asyncio.wait({task}, timeout=5)
+    _supervisors.pop(name, None)
+    _intentional_stop.pop(name, None)
+
+
+async def cmd_switch(name: str, plugin: str, api: Optional[str] = None, context: bool = True) -> str:
+    """Run an existing project with another catalog plugin. Everything that can fail (unknown plugin,
+    fetch, reading the chat) happens before the old agent is stopped."""
+    entry = registry.get(name)
+    if entry is None:
+        return f"No such project: {name}"
+    old = entry["plugin"]
+    new = catalog.canonical(plugin)
+    if new.lower() == "claude" and catalog.get(new) is None:
+        new = "claude-remote-control"
+    plugin_entry = catalog.get(new)
+    if plugin_entry is None:
+        return f"Unknown plugin {plugin!r}. See 'catalog list'."
+    if new == old:
+        return f"{name} already runs on {old}."
+    if entry.get("status") != "active":
+        return f"{name} is {entry.get('status')}. Use `restore {shlex.quote(name)}` first, then switch."
+    if api is not None and api.lower() != "none" and apis.get(api) is None:
+        return f"No such api: {api}. See 'apis list'."
+    if api is None and plugin_entry.get("api") and apis.get(entry.get("api") or ""):
+        api = entry["api"]  # the new plugin needs an API too: keep the project's own choice
+    project_api = _pick_project_api(plugin_entry, api)
+    try:
+        await ensure_fetched(new, plugin_entry)
+    except Exception as exc:
+        return f"Fetch failed: {exc}. {name} still runs on {old}."
+
+    old_spec = handoff.session_spec(catalog.PLUGINS_DIR / old)
+    new_spec = handoff.session_spec(catalog.PLUGINS_DIR / new)
+    session_id = handoff.native_session(entry["path"], old_spec, new_spec) if context else None
+    handoff_file = None
+    if context and session_id is None:
+        channel_id = f"{old}:{name}"
+        query = urllib.parse.urlencode({"chat_id": channel_id, "channel": channel_id, "limit": 200})
+        try:
+            data = await asyncio.to_thread(_core_request, "GET", f"/api/transcript?{query}")
+            text = handoff.render(name, old, new, data["messages"])
+            if text:
+                handoff_file = handoff.write_file(entry["path"], name, text)
+        except (OSError, ValueError, KeyError) as exc:
+            return (f"Could not save the chat so far ({exc}). {name} still runs on {old}. "
+                    f"`switch {shlex.quote(name)} {new} --no-context` switches without it.")
+
+    notes = []
+    if entry.get("can_inject"):
+        # The permission belongs to the channel id, which changes. Never granted to another agent silently.
+        result = await asyncio.to_thread(cmd_allow_inject, name, False)
+        _log(f"{name}: switch revokes inject: {result}")
+        notes.append(f"The inject permission does not move along. If the new agent should have it: "
+                     f"`allow-inject {shlex.quote(name)} true`.")
+    await _stop_supervising(name)
+    if session_id:
+        try:
+            handoff.set_native_session(entry["path"], new_spec, session_id)
+        except OSError as exc:
+            session_id = None
+            notes.append(f"Could not hand over the session ({exc}).")
+    _trust_claude_dir(entry["path"])
+    registry.set_plugin(name, new, project_api)
+    start_supervising(name)
+    _log(f"{name}: switched {old} -> {new} (session={bool(session_id)}, handoff={bool(handoff_file)})")
+
+    if session_id:
+        ctx = "Context: same session, continued in full."
+    elif handoff_file:
+        task = asyncio.create_task(_deliver_handoff(name, new, handoff.prompt(handoff_file, old)))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+        ctx = (f"Context: the chat so far is in {handoff_file}; the new agent is asked to read it and "
+               "answers with a short summary. Tool calls and file contents are not carried over.")
+    else:
+        ctx = "Context: none handed over."
+    return "\n".join([f"{name}: {old} → {new}, starting. New channel: {new}:{name}", ctx, *notes])
+
+
 def _format_api_name(api_name: Optional[str]) -> str:
     """Human-readable API binding (no secrets)."""
     if not api_name:
@@ -1193,6 +1327,7 @@ HELP = (
     "Commands: list | add <name> [--path P] [--plugin cursor|claude-remote-control|...] [--api A] [--desc D] | "
     "mkdir <name> [--root R] | paths [filter] | status|show|detail <name> | "
     "set-api <name> <api|none> | "
+    "switch <name> <plugin> [--api A] [--no-context] (change the agent, e.g. cursor to claude) | "
     "archive <name> | pause <name> | restore <name> | remove <name> [--wipe] | log [n] | "
     "allow-inject <name> true|false | "
     "catalog list | catalog add <name> --git URL [--ref R] [--api A] [--env K=V,K2=V2] [--desc D] | "
@@ -1245,6 +1380,13 @@ async def dispatch_command(text: str) -> Optional[str]:
                 return None
             api_arg = pos[1]
             return cmd_set_api(pos[0], None if api_arg.lower() == "none" else api_arg)
+        if cmd == "switch":
+            pos, flags = _parse_args(rest)
+            if len(pos) < 2:
+                return "usage: switch <name> <plugin> [--api A] [--no-context]"
+            if len(pos) > 2:
+                return None  # extra words = free text, not an exact command (names with spaces must be quoted)
+            return await cmd_switch(pos[0], pos[1], flags.get("api"), "no-context" not in flags)
         if cmd == "catalog":
             sub, _, subrest = rest.strip().partition(" ")
             pos, flags = _parse_args(subrest)
@@ -1426,6 +1568,19 @@ TOOLS = [
         }, "required": ["name", "api"]},
     }},
     {"type": "function", "function": {
+        "name": "switch_project",
+        "description": "Change which agent (catalog plugin) runs an existing project, e.g. from cursor to "
+                        "claude-remote-control. Keeps folder, name and description and hands the chat over. "
+                        "Use this instead of remove_project + add_project.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "existing project name"},
+            "plugin": {"type": "string", "description": "catalog plugin to switch to"},
+            "api": {"type": "string", "description": "apis.json entry; omit for the default"},
+            "keep_context": {"type": "boolean", "description": "default true; false only if the user "
+                "explicitly wants to start without the previous conversation"},
+        }, "required": ["name", "plugin"]},
+    }},
+    {"type": "function", "function": {
         "name": "archive_project", "description": "Stop a project's session, no auto-restart.",
         "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
     }},
@@ -1519,6 +1674,8 @@ _TOOL_IMPL = {
     "status": lambda **kw: cmd_status(kw["name"]),
     "set_project_api": lambda **kw: cmd_set_api(
         kw["name"], None if str(kw.get("api", "")).lower() == "none" else kw.get("api")),
+    "switch_project": lambda **kw: cmd_switch(
+        kw["name"], kw["plugin"], kw.get("api"), kw.get("keep_context", True)),
     "archive_project": lambda **kw: cmd_archive(kw["name"]),
     "restore_project": lambda **kw: cmd_restore(kw["name"]),
     "pull_updates": lambda **kw: cmd_pull(kw.get("target")),
@@ -1582,6 +1739,8 @@ SYSTEM_PROMPT = (
     "*_project tools only ever affect that one project. If a project happens to be "
     "named the same as a plugin, that is never a reason to touch the catalog — you "
     "have no catalog-removal tool at all, on purpose. "
+    "Changing the agent of an existing project ('wechsle X von cursor auf claude', 'switch X to "
+    "cursor') means switch_project, never remove_project + add_project. "
     "Stopping/removing a project: 'entfernen', 'löschen', 'raus damit', 'delete', "
     "'remove', 'unregister', 'kill' all mean call remove_project(name=...) — match "
     "the name case-insensitively against the project list (call list_projects first "

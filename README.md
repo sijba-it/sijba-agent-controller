@@ -113,6 +113,8 @@ mkdir <name> [--root R]                  create a new project dir (does not regi
 paths [filter]                           search directories under WORKSPACE_ROOTS
 status|show|detail <name>               details for one project (incl. which api it uses)
 set-api <name> <api|none>                point this project at an apis.json entry (or clear it)
+switch <name> <plugin> [--api A] [--no-context]  change the agent of a project, e.g. cursor -> claude
+                                         (see "Switching the agent")
 archive <name>                           stop, no auto-restart
 pause <name>                             stop, no auto-restart (until resumed)
 restore <name> / resume <name>           reactivate
@@ -174,6 +176,40 @@ optional LLM tool-calling turn (OpenRouter-style, same env vars as
 `plugins-builtin/router/main.py`) if `LLM_API_KEY` is set — the model can
 only call the same `cmd_*` functions the exact commands use, never execute
 anything itself.
+
+### Switching the agent
+
+`switch Finance claude` runs the project `Finance` with another catalog plugin (`claude` is short for
+`claude-remote-control`). Folder, name and description stay. The channel id contains the plugin name, so the
+project gets a new channel (`claude-remote-control:Finance`); a turn that is still running is cut off.
+
+What happens to the context (`handoff.py`):
+
+- **both plugins use the same session store** (e.g. `claude-headless` ↔ `claude-remote-control`): the new plugin
+  continues the same session with its full context. The controller knows no plugin here, each one declares it
+  (see below).
+- **everything else** (e.g. cursor → claude): the agents cannot read each other's sessions. The chat as sijba
+  recorded it (up to the last 200 messages, newest 60,000 characters) is written to
+  `.sijba-handoff-<name>.md` in the project folder (added to `.git/info/exclude`), and the new agent is asked to
+  read it and reply with a short summary. Tool calls and file contents the old agent saw are not included.
+- `--no-context` skips both. A plugin that ran this project before still resumes its own old session; use
+  `/reset` in the new channel for an empty one.
+
+The old agent's own session is kept, so switching back resumes it and adds the chat from in between. An
+`allow-inject` permission is revoked on a switch and has to be granted again. Paused or archived projects must be
+restored first.
+
+A `kind: git` plugin declares its sessions in an optional `sijba-plugin.json` at its repo root:
+
+```json
+{"session": {"store": "claude-code",
+             "file": ".claude-headless.json",
+             "transcript": "~/.claude/projects/{dir}/{id}.jsonl"}}
+```
+
+Plugins with the same `store` can continue each other's sessions. `file` is the JSON file in the project folder
+whose `session_id` the plugin resumes on start. `transcript` is optional: if given, the session is only handed
+over when that file exists (`{dir}` = project path with everything but letters and digits replaced by `-`).
 
 ## Setup
 
